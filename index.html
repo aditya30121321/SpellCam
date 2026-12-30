@@ -111,7 +111,7 @@ for(const [name,items] of Object.entries(GROUPS)){
   const d=document.createElement("details"),h=document.createElement("summary"),row=document.createElement("div"); d.open=false; h.textContent=name+" ("+Object.keys(items).length+")"; row.className="row";
   d.append(h,row);$("toggles").append(d);
   for(const [id,[label,start]] of Object.entries(items)){
-    const b=document.createElement("button"); b.id=id; b.textContent=label; row.append(b); set(id,!!start&&name!=="Hand effects"&&name!=="Face effects");
+    const b=document.createElement("button"); b.id=id; b.textContent=label; row.append(b); set(id,false);
     b.onclick=()=>set(id,!on[id]);
   }
 }
@@ -148,34 +148,38 @@ $("clear").onclick=()=>strokes=[];
 $("snap").onclick=()=>{const a=document.createElement("a");a.download="spellcam.png";a.href=canvas.toDataURL();a.click()};
 
 // Models start downloading as soon as the page opens, both at once
-let loading,poseModel;
+let loading,poseModel,vision;
+const asked={};
+function setup(){
+  return vision??=import(V+"/vision_bundle.mjs").then(async lib=>({lib,files:await lib.FilesetResolver.forVisionTasks(V+"/wasm")})).catch(e=>{vision=null;throw e});
+}
+async function make(type,path,extra){
+  const {lib,files}=await setup(),o=d=>({baseOptions:{modelAssetPath:M+path,delegate:d},runningMode:"VIDEO",...extra});
+  try{return await lib[type].createFromOptions(files,o("GPU"))}catch{return lib[type].createFromOptions(files,o("CPU"))}
+}
 function load(){
-  return loading??=(async()=>{
-    const {FilesetResolver,HandLandmarker,FaceLandmarker}=await import(V+"/vision_bundle.mjs");
-    const files=await FilesetResolver.forVisionTasks(V+"/wasm");
-    const make=async(T,path,extra)=>{
-      const o=d=>({baseOptions:{modelAssetPath:M+path,delegate:d},runningMode:"VIDEO",...extra});
-      try{return await T.createFromOptions(files,o("GPU"))}catch{return T.createFromOptions(files,o("CPU"))}
-    };
-    return Promise.all([
-      make(HandLandmarker,"hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",{numHands:2}),
-      make(FaceLandmarker,"face_landmarker/face_landmarker/float16/1/face_landmarker.task",{numFaces:1,outputFaceBlendshapes:true})]);
-  })().then(async r=>{
-    const {FilesetResolver,PoseLandmarker}=await import(V+"/vision_bundle.mjs");
-    FilesetResolver.forVisionTasks(V+"/wasm").then(f=>PoseLandmarker.createFromOptions(f,{baseOptions:{modelAssetPath:M+"pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",delegate:"GPU"},runningMode:"VIDEO"})).then(m=>poseModel=m).catch(()=>$("fps").textContent="Body tracking failed to load. Reload to retry.");
-    return r;
-  }).catch(e=>{loading=null;throw e});
+  return loading??=make("HandLandmarker","hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",{numHands:2}).catch(e=>{loading=null;throw e});
+}
+function extra(kind){
+  if(asked[kind])return;asked[kind]=true;
+  const job=kind==="face"?make("FaceLandmarker","face_landmarker/face_landmarker/float16/1/face_landmarker.task",{numFaces:1,outputFaceBlendshapes:true}).then(m=>faceModel=m)
+    :make("PoseLandmarker","pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task").then(m=>poseModel=m);
+  job.catch(()=>{$("msg").textContent="";setTimeout(()=>asked[kind]=false,10000)});
 }
 load().catch(()=>{});
 
+// Quality level: 2 full, 1 medium, 0 light. Starts lower on phones and small computers.
+let Q=matchMedia("(pointer: coarse)").matches||(navigator.hardwareConcurrency||8)<=4?1:2,sc=1,slow=0,fast=0,lastDetect=0;
+function applyQuality(){sc=[.6,.8,1][Q];canvas.width=Math.round(W*sc);canvas.height=Math.round(H*sc);g.setTransform(sc,0,0,sc,0,0)}
 let hands,faceModel,W=960,H=540;
 $("start").onclick=async()=>{
+  if(!navigator.mediaDevices?.getUserMedia){$("msg").textContent="This browser can't open the camera here. Use an up-to-date browser and an https address.";return}
   $("start").hidden=true; $("msg").textContent="Starting camera and tracking…";
   try{
-    const cam=navigator.mediaDevices.getUserMedia({video:{width:{ideal:960},height:{ideal:540},facingMode:"user"}})
+    const cam=navigator.mediaDevices.getUserMedia({video:{width:{ideal:Q<2?640:960},height:{ideal:Q<2?360:540},frameRate:{ideal:30},facingMode:"user"}})
       .then(async s=>{video.srcObject=s;await video.play()});
-    [,[hands,faceModel]]=await Promise.all([cam,load()]);
-    W=canvas.width=video.videoWidth;H=canvas.height=video.videoHeight;
+    [,hands]=await Promise.all([cam,load()]);
+    W=video.videoWidth;H=video.videoHeight;applyQuality();
     $("over").hidden=true; requestAnimationFrame(loop);
   }catch(e){
     video.srcObject?.getTracks().forEach(t=>t.stop());
@@ -200,7 +204,7 @@ function glowOn(g,x,y,r,color,a=1){
 const rand=(a,b)=>a+Math.random()*(b-a), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 function spawn(x,y,vx,vy,size,color,type="glow",grav=0,decay=.025){
-  if(parts.length<350)parts.push({x,y,vx,vy,size,color,type,grav,decay,life:1,spin:rand(0,6)});
+  if(parts.length<[90,180,350][Q])parts.push({x,y,vx,vy,size,color,type,grav,decay,life:1,spin:rand(0,6)});
 }
 function burst(x,y,color,n=40){
   for(let i=0;i<n;i++){const a=rand(0,6.28),v=rand(3,11);spawn(x,y,Math.cos(a)*v,Math.sin(a)*v,rand(6,14),color,"glow",.18)}
@@ -236,7 +240,7 @@ function emoji(e,x,y,size,rot=0,d=g){
   if(!c){c=sprites[e]=document.createElement("canvas");c.width=c.height=160;const t=c.getContext("2d");t.font="128px serif";t.textAlign="center";t.textBaseline="middle";t.fillText(e,80,88)}
   d.save();d.translate(x,y);d.rotate(rot);d.drawImage(c,-size/2,-size/2,size,size);d.restore();
 }
-let charge=0,hist=[],cool=[],trails=[];
+let dirty=false,charge=0,hist=[],cool=[],trails=[];
 function line(c,pts,color,w,a=1){
   c.beginPath();pts.forEach(p=>c.lineTo(p.x,p.y));c.lineCap=c.lineJoin="round";
   c.strokeStyle=color;c.globalAlpha=a*.35;c.lineWidth=w*3;c.stroke();c.globalAlpha=a;c.lineWidth=w;c.stroke();c.strokeStyle="#fff";c.lineWidth=w*.35;c.stroke();c.globalAlpha=1;
@@ -301,7 +305,8 @@ function impact(x,y,s,color){
   if(on.crack){cracks.push({life:1,lines:Array.from({length:11},(_,i)=>{let a=i*.57+rand(0,.4),px=x,py=y;const p=[{x,y}];for(let j=0;j<5;j++){a+=rand(-.4,.4);px+=Math.cos(a)*s*rand(.12,.3);py+=Math.sin(a)*s*rand(.12,.3);p.push({x:px,y:py})}return p})});if(cracks.length>4)cracks.shift()}
 }
 function drawFx(dt,now){
-  f.clearRect(0,0,fx.width,fx.height);
+  const busy=shots.length||bits.length||cracks.length||words.length||flash>.02||now-impactAt<250;
+  if(busy||dirty)f.clearRect(0,0,fx.width,fx.height);dirty=busy;
   const box=$("stage").getBoundingClientRect();
   shots=shots.filter(q=>{
     q.t+=q.speed*dt;const t=Math.min(1,q.t),k=t*t,color=COLORS[q.kind];
@@ -364,7 +369,7 @@ let pops=[],trackH={},base={};
 function act(name,yes,x=W/2,y=H/2,now){
   const a=A[name];
   if(yes&&!a.was&&now>a.wait&&on[a.id]){
-    a.wait=now+900;pops.push({a,name,x,y,t:0,seed:rand(0,6)});if(pops.length>10)pops.shift();
+    a.wait=now+900;pops.push({a,name,x,y,t:0,seed:rand(0,6)});if(pops.length>[3,6,10][Q])pops.shift();
   }
   a.was=yes;
 }
@@ -408,7 +413,7 @@ function drawPops(dt){
     g.stroke();g.globalAlpha=1;
     for(let i=0;i<10;i++){
       const [x,y,size,turn]=place(q,i,t);if(size<=0)continue;
-      for(let j=2;j>0;j--){const [px,py,ps,pr_]=place(q,i,Math.max(0,t-j*.035));g.globalAlpha=fade*(.3/j);emoji(q.a.e,px,py,ps*.9,pr_)}
+      for(let j=Q;j>0;j--){const [px,py,ps,pr_]=place(q,i,Math.max(0,t-j*.035));g.globalAlpha=fade*(.3/j);emoji(q.a.e,px,py,ps*.9,pr_)}
       g.globalAlpha=1;glow(x,y,size*.85,color,fade*.55);
       g.globalAlpha=fade;emoji(q.a.e,x,y,size,turn);g.globalAlpha=1;
       twinkle(x+Math.cos(i*2.3+t*9)*size*.7,y+Math.sin(i*2.3+t*9)*size*.7,12*Math.abs(Math.sin(t*14+i)),fade);
@@ -562,17 +567,18 @@ function loop(now){
   const live=k=>Object.keys(ACTIONS).some(x=>x.includes(k)&&any(x));
   const needH=live("hand")||any("Hand effects")||on.dots||on.gun||on.push||on.charge||picked("orbit").length>0,needF=live("Face")||live("Head")||any("Face effects")||on.dots||on.aura||picked("hat").length>0;
   if(!needH)hr={landmarks:[]}; if(!needF)fr={faceLandmarks:[]};
-  if(video.currentTime!==lastTime){ // one model per camera frame, so the two never stack up
+  if(video.currentTime!==lastTime&&now-lastDetect>[66,45,30][Q]){
+    lastDetect=now;if(needF&&!faceModel)extra("face");if(!poseModel&&live("Body"))extra("pose"); // one model per camera frame, so the two never stack up
     lastTime=video.currentTime;
     const jobs=[];
     if(needH)jobs.push(()=>hr=hands.detectForVideo(video,now));
-    if(needF)jobs.push(()=>fr=faceModel.detectForVideo(video,now));
+    if(needF&&faceModel)jobs.push(()=>fr=faceModel.detectForVideo(video,now));
     if(poseModel&&live("Body"))jobs.push(()=>pr=poseModel.detectForVideo(video,now));else pr={landmarks:[]};
     if(jobs.length)jobs[turn++%jobs.length]();
   }
   const dark=on.trail&&Object.keys(on).every(k=>k==="trail"||!on[k]);
   if(dark){g.fillStyle="#000";g.fillRect(0,0,W,H);shots=[];bits=[];cracks=[];words=[];parts=[];pops=[];rings=[];impactAt=-1e9}
-  else{g.setTransform(-1,0,0,1,W,0);g.drawImage(video,0,0,W,H);g.setTransform(1,0,0,1,0,0)}
+  else{g.setTransform(-sc,0,0,sc,W*sc,0);g.drawImage(video,0,0,W,H);g.setTransform(sc,0,0,sc,0,0)}
   g.lineCap=g.lineJoin="round";
   if(on.cine){ // darker edges so the effects stand out; drawn once, then reused
     if(!shade){shade=document.createElement("canvas");shade.width=W;shade.height=H;const c=shade.getContext("2d"),k=c.createRadialGradient(W/2,H/2,H*.3,W/2,H/2,W*.65);k.addColorStop(0,"#10083018");k.addColorStop(1,"#100830b0");c.fillStyle=k;c.fillRect(0,0,W,H)}
@@ -603,7 +609,9 @@ function loop(now){
   actions(hr,fr,pr,now);drawPops(dt);
   if(on.dots){g.fillStyle="#b7ff5a";for(const set of [...hr.landmarks,...fr.faceLandmarks])for(const q of set)g.fillRect((1-q.x)*W-1,q.y*H-1,3,3)}
   drawFx(dt,now);
-  frames++;if(now-since>1000){$("fps").textContent=frames+" fps";frames=0;since=now}
+  frames++;
+  if(now-since>1000&&now-since<1600){slow=frames<22?slow+1:0;fast=frames>52?fast+1:0;
+    if(slow>=3&&Q>0){Q--;slow=0;applyQuality()}else if(fast>=10&&Q<2){Q++;fast=0;applyQuality()}}if(now-since>1000){$("fps").textContent=frames+" fps";frames=0;since=now}
 }
 </script>
 </body>
