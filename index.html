@@ -4,230 +4,415 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spellcam</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
 <style>
-@import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&display=swap");
 :root{color-scheme:light dark;--bg:#e9e6f5;--ink:#1d1640;--panel:#fff;--hot:#ff4fa0}
 @media(prefers-color-scheme:dark){:root{--bg:#171230;--ink:#f1edff;--panel:#261e4a}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:500 15px "Bricolage Grotesque",system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
 main{max-width:1000px;margin:auto;padding:16px}
-h1{margin:0 0 12px;font-size:40px;font-weight:800}
-.stage{position:relative;background:#0e0a22;border-radius:18px;overflow:hidden;min-height:320px;display:grid;place-items:center}
+h1{margin:0 0 12px;font-size:36px}summary{font-size:16px;font-weight:700;margin-top:16px;cursor:pointer}
+.stage{position:relative;background:#0e0a22;border-radius:18px;overflow:hidden}
 canvas{width:100%;display:block}
-.over{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;color:#fff;text-align:center;padding:20px}
-button{font:inherit;border:0;border-radius:99px;padding:10px 18px;background:var(--panel);color:var(--ink);cursor:pointer}
+.over{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:10px;color:#fff;text-align:center;padding:16px}
+.over[hidden]{display:none}
+button{font:inherit;border:2px solid transparent;border-radius:99px;padding:8px 14px;background:var(--panel);color:var(--ink);cursor:pointer;transition:background .15s}
 button.main,button[aria-pressed=true]{background:var(--hot);color:#1d1640}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
-dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px 20px}
-dl div{display:flex;gap:10px;background:var(--panel);padding:10px 14px;border-radius:12px}
-dt{font-weight:800;min-width:92px}dd{margin:0}
+button:focus-visible{border-color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 </style>
 </head>
 <body>
 <main>
 <h1>Spellcam</h1>
 <div class="stage">
-  <canvas id="c" width="1280" height="720"></canvas>
+  <canvas id="c" width="960" height="540"></canvas>
   <div class="over" id="over">
     <p id="msg">Your camera video stays on this device.</p>
     <button class="main" id="start">Start camera</button>
   </div>
 </div>
 <div class="row">
-  <button id="visor" aria-pressed="false">Cyber visor</button>
-  <button id="dots" aria-pressed="false">Show tracking points</button>
-  <button id="clear">Clear drawing</button>
-  <button id="snap">Save photo</button>
+  <button id="all">All on</button><button id="none">All off</button>
+  <button id="fireBtn" class="main">Shoot (space)</button>
+  <button id="clear">Clear drawing</button><button id="snap">Save photo</button>
+  <span id="fps" style="align-self:center"></span>
 </div>
-<dl>
-<div><dt>Open hand</dt><dd>Fireball in your palm</dd></div>
-<div><dt>Point</dt><dd>Lightning from your finger</dd></div>
-<div><dt>Pinch</dt><dd>Draw glowing lines</dd></div>
-<div><dt>Peace sign</dt><dd>Floating hearts</dd></div>
-<div><dt>Fist</dt><dd>Shockwave rings</dd></div>
-<div><dt>Two open hands</dt><dd>Energy beam between them</dd></div>
-<div><dt>Open mouth</dt><dd>Breathe fire</dd></div>
-<div><dt>Big smile</dt><dd>Confetti</dd></div>
-<div><dt>Raise eyebrows</dt><dd>Crown of stars</dd></div>
-</dl>
+<div id="toggles"></div>
 </main>
 <script type="module">
-const V = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
-const M = "https://storage.googleapis.com/mediapipe-models/";
-const $ = id => document.getElementById(id);
-const canvas = $("c"), g = canvas.getContext("2d");
-const video = document.createElement("video");
-video.playsInline = true; video.muted = true;
-let hands, face, handRes, faceRes, last = -1, W = 1280, H = 720;
-let parts = [], rings = [], strokes = [], pen = [null, null], fist = [false, false];
+const V="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const M="https://storage.googleapis.com/mediapipe-models/";
+const $=id=>document.getElementById(id), canvas=$("c"), g=canvas.getContext("2d",{alpha:false});
+const video=document.createElement("video"); video.muted=video.playsInline=true;
 
-for (const id of ["visor","dots"]) $(id).onclick = e =>
-  e.target.setAttribute("aria-pressed", e.target.getAttribute("aria-pressed") !== "true");
-const on = id => $(id).getAttribute("aria-pressed") === "true";
-$("clear").onclick = () => strokes = [];
-$("snap").onclick = () => {
-  const a = document.createElement("a");
-  a.download = "spellcam.png"; a.href = canvas.toDataURL(); a.click();
-};
+// id: [label, starts on]
+const GROUPS={
+ "Hand effects":{fire:["Open hand: fireball",1],bolt:["Point: lightning",1],draw:["Pinch: draw",1],hearts:["Peace: hearts",1],
+  wave:["Fist: shockwave",1],beam:["Two hands: beam",1],portal:["Rock sign: portal",1],boom:["Thumbs up: fireworks",1],ice:["Three fingers: snowflakes",1],trail:["Fingertip trails",0]},
+ "Face effects":{breath:["Open mouth: fire",1],confetti:["Smile: confetti",1],crown:["Eyebrows up: star crown",1],kiss:["Pucker: bubbles",1],wink:["Wink: sparkles",1],
+  visor:["Cyber visor",0],horns:["Devil horns",0],ears:["Cat ears",0],halo:["Halo",0],laser:["Laser eyes",0]},
+ "Scene":{snow:["Snowfall",0],dots:["Tracking points",0]}};
+const PACKS={
+ shot:["Shots","🔥 ⚡ 🌟 💥 ☄️ 🌀 🗡️ 🏹 🔪 🪓 🌙 ❄️ 💧 🌪️ 🍕 🍔 🍩 🍣 🍉 🍌 🍓 🌮 ⚽ 🏀 🏈 ⚾ 🎾 🎱 🚀 🛸 👊 🐉 🦅 🦈 👻 💀 🎃 💎 🔮 🧊"],
+ rain:["Rain","🌸 🍁 🍂 🌺 🌻 🌷 🍀 🎈 🎉 🎁 🍬 🍭 🍪 🍟 🍿 💰 💵 🪙 🦋 🐝 🐠 🐙 🐥 🐸 ⭐ ✨ 🎵 🎶 💖 🫧"],
+ hat:["Head items","👑 🎩 🧢 🎓 ⛑️ 👒 🪖 🐸 🐱 🐶 🦊 🐼 🦄 🍄 🌵 🎀 💡 ❓ 💢 💤"],
+ orbit:["Orbiting your hand","🪐 🌍 🌕 ☀️ 🐣 🐧 🐢 🐬 🦖 🐲 🍎 🍇 🥝 🥑 🧁 🎲 🧩 🪄 🛡️ ⚔️"]};
+const on={};
+const HAND="Fist,Open hand,Point up,Point down,Point sideways,Peace,Three fingers,Four fingers,Rock sign,Thumbs up,Thumbs down,Pinky up,Call me,OK sign,L shape,Web shooter,Swipe left,Swipe right,Swipe up,Swipe down,Wave,Push forward".split(",");
+const TWO="Clap,Hand heart,Picture frame,Double thumbs up,Double fists,Double peace,Both palms,Double point".split(",");
+const HEAD="Turn head left,Turn head right,Look up,Look down,Tilt head left,Tilt head right,Nod yes,Shake head no,Lean in close,Lean far back,Head to left side,Head to right side".split(",");
+const FACE="Blink both eyes,Wink left,Wink right,Open mouth,Smile,Kiss face,Eyebrows up,Angry brows,Frown,Puff cheeks,Nose scrunch,Mouth to left,Mouth to right,Jaw to left,Jaw to right,Wide eyes,Eyes look left,Eyes look right,Eyes look up,Eyes look down".split(",");
+const BODY="Raise left arm,Raise right arm,Both arms up,T pose,Cross arms,Hands on hips,Hands on head,Flex left,Flex right,Double flex,Dab left,Dab right,Duck or squat,Jump,Lean left,Lean right,Left knee up,Right knee up,Left kick,Right kick,Shrug,Hand on chest,Arms forward low,Victory V".split(",");
+const ACTIONS={"Left hand actions":HAND.map(n=>"Left: "+n),"Right hand actions":HAND.map(n=>"Right: "+n),"Two hand actions":TWO,"Head actions":HEAD,"Face actions":FACE,"Body actions (step back)":BODY};
+const ICONS="👊 🖐️ ☝️ 👇 👉 ✌️ 🤟 🍀 🤘 👍 👎 🌸 📞 👌 🔫 🕸️ 🍃 💨 🚀 ⚓ 🌊 💥 🔥 ⚡ 🌟 ❄️ 💧 🌪️ 🌈 ☄️ 🌙 ☀️ 🪐 🐉 🦅 🦈 🐺 🦁 🐯 🦊 🐼 🐸 🐙 🦋 👏 💖 🖼️ 🏆 🥊 🕊️ 🎆 🎯 ⬅️ ➡️ 🎈 ⚓️ 🌀 🎢 ✅ ❌ 🔍 🔭 🏹 🗡️ 😴 😉 😜 🐲 😄 💋 ❓ 💢 🌧️ 🐡 👃 🍋 🍊 🦴 🦷 👀 👈 👉🏽 🎐 🍂 💪 🏋️ 🙌 ✈️ 🛡️ 👑 🧠 🦾 🦿 ⚔️ 🌑 🌕 🐢 🐇 🍌 🍉 🦵 🥾 ⚽ 🏈 🤷 💗 🧟 🎉 💎 🔮 🎸 🥁 🎺 🛸 👻 🎃 🍕 🍩 🍭".split(" ");
+const A={}; let n=0;
+GROUPS["Anime moves"]={gun:["Finger gun: shoot",1],push:["Push open palm: blast",1],charge:["Hands together, then apart: mega beam",1],
+ aura:["Power aura",0],lines:["Speed lines",0],impact:["Impact words",1],shake:["Screen shake",1],crack:["Screen crack",1]};
+for(const [k,[name,str]] of Object.entries(PACKS))GROUPS[name]=Object.fromEntries(str.split(" ").map((e,i)=>[k+i,[e,+(k==="shot"&&i<4)]]));
+for(const [g_,names] of Object.entries(ACTIONS))GROUPS[g_]=Object.fromEntries(names.map(name=>{const id="a"+n,e=ICONS[n++%ICONS.length];A[name]={id,e,style:n%8,wait:0,was:false};return[id,[e+" "+name,1]]}));
+for(const k of ["gun","push","charge"])GROUPS["Anime moves"][k][1]=0;
+function set(id,v){on[id]=v;$(id).setAttribute("aria-pressed",v)}
+for(const [name,items] of Object.entries(GROUPS)){
+  const d=document.createElement("details"),h=document.createElement("summary"),row=document.createElement("div"); d.open=false; h.textContent=name+" ("+Object.keys(items).length+")"; row.className="row";
+  d.append(h,row);$("toggles").append(d);
+  for(const [id,[label,start]] of Object.entries(items)){
+    const b=document.createElement("button"); b.id=id; b.textContent=label; row.append(b); set(id,!!start&&name!=="Hand effects"&&name!=="Face effects");
+    b.onclick=()=>set(id,!on[id]);
+  }
+}
+$("all").onclick=()=>Object.keys(on).forEach(k=>set(k,k!=="dots"));
+$("none").onclick=()=>Object.keys(on).forEach(k=>set(k,false));
+let strokes=[],parts=[],rings=[];
+$("clear").onclick=()=>strokes=[];
+$("snap").onclick=()=>{const a=document.createElement("a");a.download="spellcam.png";a.href=canvas.toDataURL();a.click()};
 
-$("start").onclick = async () => {
-  $("start").hidden = true;
-  try {
-    $("msg").textContent = "Allow camera access when your browser asks.";
-    video.srcObject = await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720,facingMode:"user"}});
-    await video.play();
-    $("msg").textContent = "Loading tracking models. This can take a few seconds.";
-    const { FilesetResolver, HandLandmarker, FaceLandmarker } = await import(V + "/vision_bundle.mjs");
-    const files = await FilesetResolver.forVisionTasks(V + "/wasm");
-    const make = async (Type, path, extra) => {
-      const opt = d => ({baseOptions:{modelAssetPath:M+path,delegate:d},runningMode:"VIDEO",...extra});
-      try { return await Type.createFromOptions(files, opt("GPU")); }
-      catch { return await Type.createFromOptions(files, opt("CPU")); }
+// Models start downloading as soon as the page opens, both at once
+let loading,poseModel;
+function load(){
+  return loading??=(async()=>{
+    const {FilesetResolver,HandLandmarker,FaceLandmarker}=await import(V+"/vision_bundle.mjs");
+    const files=await FilesetResolver.forVisionTasks(V+"/wasm");
+    const make=async(T,path,extra)=>{
+      const o=d=>({baseOptions:{modelAssetPath:M+path,delegate:d},runningMode:"VIDEO",...extra});
+      try{return await T.createFromOptions(files,o("GPU"))}catch{return T.createFromOptions(files,o("CPU"))}
     };
-    hands = await make(HandLandmarker,"hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",{numHands:2});
-    face = await make(FaceLandmarker,"face_landmarker/face_landmarker/float16/1/face_landmarker.task",{numFaces:1,outputFaceBlendshapes:true});
-    W = canvas.width = video.videoWidth; H = canvas.height = video.videoHeight;
-    $("over").hidden = true;
-    requestAnimationFrame(loop);
-  } catch (err) {
-    video.srcObject?.getTracks().forEach(t => t.stop());
-    $("msg").textContent = err.name === "NotAllowedError"
-      ? "Camera access is blocked. Allow it in your browser settings, then try again."
-      : "Couldn't start: " + err.message + ". Check your camera and internet, then try again.";
-    $("start").hidden = false;
+    return Promise.all([
+      make(HandLandmarker,"hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",{numHands:2}),
+      make(FaceLandmarker,"face_landmarker/face_landmarker/float16/1/face_landmarker.task",{numFaces:1,outputFaceBlendshapes:true})]);
+  })().then(async r=>{
+    const {FilesetResolver,PoseLandmarker}=await import(V+"/vision_bundle.mjs");
+    FilesetResolver.forVisionTasks(V+"/wasm").then(f=>PoseLandmarker.createFromOptions(f,{baseOptions:{modelAssetPath:M+"pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",delegate:"GPU"},runningMode:"VIDEO"})).then(m=>poseModel=m).catch(()=>$("fps").textContent="Body tracking failed to load. Reload to retry.");
+    return r;
+  }).catch(e=>{loading=null;throw e});
+}
+load().catch(()=>{});
+
+let hands,faceModel,W=960,H=540;
+$("start").onclick=async()=>{
+  $("start").hidden=true; $("msg").textContent="Starting camera and tracking…";
+  try{
+    const cam=navigator.mediaDevices.getUserMedia({video:{width:{ideal:960},height:{ideal:540},facingMode:"user"}})
+      .then(async s=>{video.srcObject=s;await video.play()});
+    [,[hands,faceModel]]=await Promise.all([cam,load()]);
+    W=canvas.width=video.videoWidth;H=canvas.height=video.videoHeight;
+    $("over").hidden=true; requestAnimationFrame(loop);
+  }catch(e){
+    video.srcObject?.getTracks().forEach(t=>t.stop());
+    $("msg").textContent=e.name==="NotAllowedError"?"Camera access is blocked. Allow it in browser settings, then try again.":"Couldn't start: "+e.message+". Check camera and internet, then try again.";
+    $("start").hidden=false;
   }
 };
 
-const pt = p => ({x:(1-p.x)*W, y:p.y*H});
-const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
-const rand = (a,b) => a + Math.random()*(b-a);
-function spawn(x,y,vx,vy,size,color,shape="dot",gy=0){
-  if (parts.length < 700) parts.push({x,y,vx,vy,size,color,shape,gy,life:1});
+// Pre-drawn glow sprites: far cheaper than shadows or new gradients every frame
+const cache={};
+function glow(x,y,r,color,a=1){
+  let s=cache[color];
+  if(!s){
+    s=cache[color]=document.createElement("canvas");s.width=s.height=128;
+    const c=s.getContext("2d"),gr=c.createRadialGradient(64,64,0,64,64,64);
+    gr.addColorStop(0,"#fff");gr.addColorStop(.2,color);gr.addColorStop(1,color+"00");
+    c.fillStyle=gr;c.fillRect(0,0,128,128);
+  }
+  g.globalAlpha=a;g.drawImage(s,x-r,y-r,r*2,r*2);g.globalAlpha=1;
 }
-function glow(x,y,r,color){
-  const gr = g.createRadialGradient(x,y,0,x,y,r);
-  gr.addColorStop(0,"#fff"); gr.addColorStop(.3,color); gr.addColorStop(1,"transparent");
-  g.fillStyle = gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill();
+const rand=(a,b)=>a+Math.random()*(b-a), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+function spawn(x,y,vx,vy,size,color,type="glow",grav=0,decay=.025){
+  if(parts.length<350)parts.push({x,y,vx,vy,size,color,type,grav,decay,life:1,spin:rand(0,6)});
+}
+function burst(x,y,color,n=40){
+  for(let i=0;i<n;i++){const a=rand(0,6.28),v=rand(3,11);spawn(x,y,Math.cos(a)*v,Math.sin(a)*v,rand(6,14),color,"glow",.18)}
+}
+function path(points,color,width){ // wide faint stroke + bright core = cheap glow
+  g.beginPath();points.forEach(p=>g.lineTo(p.x,p.y));
+  g.strokeStyle=color;g.globalAlpha=.3;g.lineWidth=width*3;g.stroke();
+  g.globalAlpha=1;g.lineWidth=width;g.stroke();
+  g.strokeStyle="#fff";g.lineWidth=width*.35;g.stroke();
 }
 function bolt(a,b,color){
-  g.strokeStyle = color; g.shadowColor = color; g.shadowBlur = 20; g.lineWidth = 4;
-  g.beginPath(); g.moveTo(a.x,a.y);
-  for (let i=1;i<12;i++){
-    const t=i/12;
-    g.lineTo(a.x+(b.x-a.x)*t+rand(-22,22), a.y+(b.y-a.y)*t+rand(-22,22));
-  }
-  g.lineTo(b.x,b.y); g.stroke(); g.shadowBlur = 0;
+  const pts=[a];
+  for(let i=1;i<10;i++){const t=i/10,j=Math.sin(t*Math.PI)*24;pts.push({x:a.x+(b.x-a.x)*t+rand(-j,j),y:a.y+(b.y-a.y)*t+rand(-j,j)})}
+  pts.push(b);path(pts,color,5);
+}
+function shape(type,x,y,r,color,rot=0){
+  g.save();g.translate(x,y);g.rotate(rot);g.fillStyle=g.strokeStyle=color;g.beginPath();
+  if(type==="star"){for(let i=0;i<10;i++){const a=i*Math.PI/5,q=i%2?r*.45:r;g.lineTo(Math.cos(a)*q,Math.sin(a)*q)}g.fill()}
+  else if(type==="heart"){g.moveTo(0,r);g.bezierCurveTo(-r*1.8,-r*.2,-r*.7,-r*1.3,0,-r*.4);g.bezierCurveTo(r*.7,-r*1.3,r*1.8,-r*.2,0,r);g.fill()}
+  else if(type==="bubble"){g.lineWidth=2;g.arc(0,0,r,0,7);g.stroke()}
+  else if(type==="flake"){g.lineWidth=2;for(let i=0;i<3;i++){g.rotate(Math.PI/3);g.moveTo(-r,0);g.lineTo(r,0)}g.stroke()}
+  else g.fillRect(-r,-r/2,r*2,r);
+  g.restore();
 }
 
-function handEffects(list){
-  const palms = [];
-  list.forEach((lm,i) => {
-    const p = lm.map(pt), size = dist(p[0],p[9]);
-    const up = [8,12,16,20].map(t => dist(p[t],p[0]) > dist(p[t-2],p[0])*1.15);
-    const n = up.filter(Boolean).length;
-    const pinch = dist(p[4],p[8]) < size*.3 && dist(p[8],p[0]) > size*1.2;
-    const isFist = n === 0 && !pinch;
-    if (pinch){
-      const m = {x:(p[4].x+p[8].x)/2, y:(p[4].y+p[8].y)/2};
-      if (!pen[i]) strokes.push(pen[i] = []);
-      pen[i].push(m);
-      spawn(m.x,m.y,rand(-3,3),rand(-3,3),rand(2,5),"#7ff6ff");
-    } else {
-      pen[i] = null;
-      if (n === 4){
-        const c = {x:(p[0].x+p[9].x)/2, y:(p[0].y+p[9].y)/2};
-        palms.push(c);
-        glow(c.x,c.y,size*.9,"#ff8a1f");
-        for (let k=0;k<4;k++) spawn(c.x+rand(-30,30),c.y,rand(-1,1),rand(-7,-2),rand(4,10),"#ffb02e");
-      } else if (up[0] && up[1] && !up[2] && !up[3]){
-        if (Math.random()<.35) spawn(p[12].x,p[12].y,rand(-2,2),rand(-4,-2),rand(14,28),"#ff4fa0","heart");
-      } else if (up[0] && n === 1){
-        const dx=p[8].x-p[5].x, dy=p[8].y-p[5].y, l=Math.hypot(dx,dy)||1;
-        bolt(p[8],{x:p[8].x+dx/l*W*.5, y:p[8].y+dy/l*W*.5},"#8fa8ff");
-        glow(p[8].x,p[8].y,30,"#6f7dff");
+const picked=k=>Object.keys(on).filter(id=>id.startsWith(k)&&/\d$/.test(id)&&on[id]).map(id=>GROUPS[PACKS[k][0]][id][0]);
+const pick=a=>a[Math.random()*a.length|0];
+const sprites={};
+function emoji(e,x,y,size,rot=0){
+  let c=sprites[e];
+  if(!c){c=sprites[e]=document.createElement("canvas");c.width=c.height=160;const t=c.getContext("2d");t.font="128px serif";t.textAlign="center";t.textBaseline="middle";t.fillText(e,80,88)}
+  g.save();g.translate(x,y);g.rotate(rot);g.drawImage(c,-size/2,-size/2,size,size);g.restore();
+}
+let shots=[],cracks=[],words=[],shake=0,flash=0,charge=0,hist=[],cool=[];
+// A shot flies out of the screen: it grows as it nears the viewer, then hits the "glass"
+function shoot(x,y,power=1){
+  if(shots.length>25)return;
+  shots.push({x,y,tx:x+rand(-200,200),ty:y+rand(-150,150),t:0,power,e:pick(picked("shot"))});
+}
+$("fireBtn").onclick=()=>shoot(W/2,H*.7);
+addEventListener("keydown",e=>{if(e.code==="Space"){e.preventDefault();shoot(W/2,H*.7)}});
+function impact(x,y,power){
+  burst(x,y,pick(["#ffd23a","#35dfff","#ff4fa0"]),14*power|0);
+  if(on.shake)shake=10*power; flash=Math.min(.5,.15*power);
+  if(on.impact)words.push({x,y,life:1,w:pick(["BOOM!","WHAM!","KRAK!","ドン!","バン!"])});
+  if(on.crack){
+    const lines=Array.from({length:9},(_,i)=>{let a=i*.7+rand(0,.5),px=x,py=y;const pts=[{x,y}];for(let j=0;j<4;j++){a+=rand(-.4,.4);px+=Math.cos(a)*rand(20,50)*power;py+=Math.sin(a)*rand(20,50)*power;pts.push({x:px,y:py})}return pts});
+    cracks.push({lines,life:1});if(cracks.length>5)cracks.shift();
+  }
+}
+function moves(p,i,pose,c,size,now){
+  const ready=now>(cool[i]||0);
+  if(on.gun&&pose==="point"&&dist(p[4],p[5])>size*.7&&ready){shoot(p[8].x,p[8].y);cool[i]=now+350}
+  const h=hist[i]??=[];h.push({t:now,size});while(h[0].t<now-250)h.shift();
+  if(on.push&&pose==="open"&&ready&&size>h[0].size*1.22){shoot(c.x,c.y,1.6);cool[i]=now+600}
+  const o=picked("orbit").slice(0,8);
+  if(pose==="open")o.forEach((e,k)=>{const a=now/600+k*6.28/o.length;emoji(e,c.x+Math.cos(a)*size*1.4,c.y+Math.sin(a)*size*.6,size*.5)});
+}
+function twoHands(list){
+  if(!on.charge||list.length<2){charge=0;return}
+  const [a,b]=smooth,m=mid(a[9],b[9]),d=dist(a[9],b[9])/dist(a[0],a[9]);
+  if(d<2.2){charge=Math.min(1,charge+.02);glow(m.x,m.y,30+charge*130,"#35dfff");for(let k=0;k<2;k++){const t=rand(0,6.28);spawn(m.x+Math.cos(t)*150,m.y+Math.sin(t)*150,-Math.cos(t)*6,-Math.sin(t)*6,8,"#8fe9ff","glow",0,.05)}}
+  else if(d>3.5){if(charge>.5){for(let k=0;k<6;k++)shoot(m.x+rand(-60,60),m.y+rand(-60,60),2);impact(m.x,m.y,3)}charge=0}
+}
+function extras(face,now,dt){
+  const rain=picked("rain");
+  if(rain.length&&Math.random()<.2*dt)spawn(rand(0,W),-20,rand(-1,1),rand(2,4),rand(22,44),pick(rain),"emoji",0,.004);
+  if(face){
+    const P=i=>({x:(1-face[i].x)*W,y:face[i].y*H}),top=P(10),w=dist(P(33),P(263)),chin=P(152);
+    picked("hat").slice(0,3).forEach((e,k)=>emoji(e,top.x,top.y-w*(.4+k*.9),w*1.2));
+    if(on.aura)for(let k=0;k<3;k++)spawn(top.x+rand(-2,2)*w,chin.y+rand(0,w),rand(-1,1),rand(-12,-6),rand(14,30),Math.random()<.6?"#ffd23a":"#ff8a1f","glow",0,.03);
+  }
+  if(on.lines){g.strokeStyle="#fff";g.lineWidth=2;g.beginPath();for(let k=0;k<50;k++){const a=rand(0,6.28),r=rand(.36,.5)*W;g.moveTo(W/2+Math.cos(a)*r,H/2+Math.sin(a)*r);g.lineTo(W/2+Math.cos(a)*W,H/2+Math.sin(a)*W)}g.stroke()}
+  for(const c of cracks){c.life-=.008*dt;g.globalAlpha=Math.max(0,c.life);g.strokeStyle="#fff";g.lineWidth=2;for(const l of c.lines){g.beginPath();l.forEach(q=>g.lineTo(q.x,q.y));g.stroke()}}
+  cracks=cracks.filter(c=>c.life>0);g.globalAlpha=1;
+  shots=shots.filter(q=>{
+    q.t+=.035*dt;const k=q.t*q.t,x=q.x+(q.tx-q.x)*k,y=q.y+(q.ty-q.y)*k,r=(30+k*260)*q.power;
+    glow(x,y,r*.8,"#6f7dff",.7);if(q.e)emoji(q.e,x,y,r,q.t*8);
+    if(q.t>=1)impact(x,y,q.power);
+    return q.t<1;
+  });
+  words=words.filter(q=>{q.life-=.03*dt;if(q.life<=0)return false;g.globalAlpha=Math.min(1,q.life*2);g.font="900 "+(90-q.life*30)+"px system-ui";g.textAlign="center";g.lineWidth=10;g.strokeStyle="#1d1640";g.strokeText(q.w,q.x,q.y);g.fillStyle="#ffe45c";g.fillText(q.w,q.x,q.y);g.globalAlpha=1;return true});
+  if(flash>.01){g.fillStyle=`rgba(255,255,255,${flash})`;g.fillRect(0,0,W,H);flash*=.8}
+  shake*=.85;canvas.style.transform=shake>.5?`translate(${rand(-shake,shake)}px,${rand(-shake,shake)}px)`:"";
+}
+let pops=[],trackH={},base={};
+// Each action has its own icon and motion style, and fires once when you start doing it
+function act(name,yes,x=W/2,y=H/2,now){
+  const a=A[name];
+  if(yes&&!a.was&&now>a.wait&&on[a.id]){
+    a.wait=now+900;pops.push({a,name,x,y,t:0,seed:rand(0,6)});if(pops.length>10)pops.shift();
+  }
+  a.was=yes;
+}
+function drawPops(dt){
+  pops=pops.filter(q=>{
+    q.t+=.014*dt;const t=q.t,e=q.a.e,x=q.x,y=q.y;g.globalAlpha=Math.min(1,(1-t)*3);
+    for(let i=0;i<10;i++){
+      const r=i*.628+q.seed,f=(t*2+i/10)%1;
+      switch(q.a.style){
+        case 0:emoji(e,x+Math.cos(r)*t*450,y+Math.sin(r)*t*450,60,t*5);break;
+        case 1:emoji(e,x+(i-4.5)*50*t,y-Math.sin(t*3.14)*(150+i*20),55);break;
+        case 2:emoji(e,(i+.5)*W/10,-40+t*(H+80)*(1+i%3*.3),55,r);break;
+        case 3:emoji(e,x+Math.cos(r+t*9)*(30+i*22*t),y+Math.sin(r+t*9)*(30+i*22*t),50);break;
+        case 4:emoji(e,x+Math.cos(r)*(60+f*220),y+Math.sin(r)*(60+f*220),45*(1-f));break;
+        case 5:if(!i)emoji(e,x,y,80+Math.sin(Math.min(1,t*3)*1.57)*300,Math.sin(t*25)*.15);break;
+        case 6:emoji(e,t*(W+600)-i*60,y+Math.sin(t*12+i)*50,70);break;
+        default:emoji(e,x+Math.sin(r+t*8)*90,y+180-t*400-i*18,50,r);
       }
     }
-    if (isFist && !fist[i]) rings.push({x:p[9].x,y:p[9].y,r:20,life:1});
-    fist[i] = isFist;
+    g.font="800 30px system-ui";g.textAlign="center";g.lineWidth=6;g.strokeStyle="#1d1640";g.fillStyle="#fff";g.strokeText(q.name,W/2,40);g.fillText(q.name,W/2,40);g.globalAlpha=1;
+    return t<1;
   });
-  for (let i=list.length;i<2;i++){ pen[i]=null; fist[i]=false; }
-  if (palms.length === 2) for (let k=0;k<3;k++) bolt(palms[0],palms[1],k?"#c46bff":"#fff");
 }
-
-function faceEffects(lm, shapes){
-  const p = lm.map(pt), s = Object.fromEntries(shapes.map(c => [c.categoryName,c.score]));
-  const eyes = [p[33],p[263]].sort((a,b)=>a.x-b.x);
-  const w = dist(...eyes), angle = Math.atan2(eyes[1].y-eyes[0].y, eyes[1].x-eyes[0].x);
-  if (s.jawOpen > .4){
-    const m = {x:(p[13].x+p[14].x)/2, y:(p[13].y+p[14].y)/2};
-    for (let k=0;k<9;k++) spawn(m.x,m.y,rand(-4,4),rand(3,12),rand(6,18),Math.random()<.5?"#ff5a1f":"#ffc23a");
+// true when a value has swung back and forth several times within a second
+function swings(key,v,min,now){
+  const h=trackH[key]??=[];h.push([now,v]);while(h[0][0]<now-1000)h.shift();
+  let turns=0,dir=0,ref=h[0][1];
+  for(const [,x] of h){const d=x-ref;if(Math.abs(d)>min){if(dir&&Math.sign(d)!==dir)turns++;dir=Math.sign(d);ref=x}else if(d*dir>0)ref=x}
+  return turns>=2;
+}
+const usual=(k,v)=>base[k]=(base[k]??v)*.98+v*.02;
+function actions(hr,fr,pr,now){
+  const P=q=>({x:(1-q.x)*W,y:q.y*H,v:q.visibility??1});
+  const sides=hr.handednesses??hr.handedness??[],info={};
+  hr.landmarks.forEach((lm,i)=>{
+    const p=lm.map(P),S=sides[i]?.[0]?.categoryName==="Right"?"Left":"Right",z=dist(p[0],p[9]),c=p[9];
+    const [I,M_,R,K]=[8,12,16,20].map(t=>dist(p[t],p[0])>dist(p[t-2],p[0])*1.15),T=dist(p[4],p[17])>dist(p[3],p[17])*1.1&&dist(p[4],p[5])>z*.5;
+    const code=[I,M_,R,K].map(Number).join(""),ok=dist(p[4],p[8])<z*.3&&M_&&R&&K,up=p[4].y<p[2].y-z*.5,dn=p[4].y>p[2].y+z*.5;
+    const dx=p[8].x-p[5].x,dy=p[8].y-p[5].y;
+    const h=trackH[S]??=[];h.push({t:now,x:c.x,y:c.y,z});while(h[0].t<now-250)h.shift();
+    const mx=c.x-h[0].x,my=c.y-h[0].y,sx=Math.abs(mx)>W*.18,sy=Math.abs(my)>H*.22;
+    const is=[code==="0000"&&!T,code==="1111"&&T,code==="1000"&&!T&&dy<-Math.abs(dx),code==="1000"&&dy>Math.abs(dx),code==="1000"&&Math.abs(dx)>Math.abs(dy),
+      code==="1100",code==="1110",code==="1111"&&!T,code==="1001"&&!T,code==="0000"&&T&&up,code==="0000"&&T&&dn,code==="0001"&&!T,code==="0001"&&T,ok,code==="1000"&&T,code==="1001"&&T,
+      sx&&mx<0,sx&&mx>0,sy&&my<0,sy&&my>0,swings("w"+S,c.x,z*.4,now),z>h[0].z*1.25];
+    HAND.forEach((nm,k)=>act(S+": "+nm,is[k],c.x,c.y,now));
+    info[S]={p,z,c,code,T,up};
+  });
+  for(const S of ["Left","Right"])if(!info[S])HAND.forEach(nm=>A[S+": "+nm].was=false);
+  const a=info.Left,b=info.Right;
+  const two=a&&b?(()=>{const z=(a.z+b.z)/2,near=(i,k=.7)=>dist(a.p[i],b.p[i])<z*k,both=c=>a.code===c&&b.code===c;
+    return[near(9,1),near(4)&&near(8)&&dist(a.c,b.c)>z,a.T&&b.T&&a.code==="1000"&&b.code==="1000"&&dist(a.c,b.c)>z*2.5,both("0000")&&a.up&&b.up,both("0000")&&!a.T&&!b.T,both("1100"),both("1111"),both("1000")&&!a.T&&!b.T]})():[];
+  TWO.forEach((nm,k)=>act(nm,!!two[k],W/2,H/2,now));
+  const f=fr.faceLandmarks[0];
+  if(f){
+    const nose=P(f[1]),[l,r]=[P(f[33]),P(f[263])].sort((m,n)=>m.x-n.x),w=dist(l,r),e=mid(l,r),roll=Math.atan2(r.y-l.y,r.x-l.x);
+    const yaw=(nose.x-e.x)/w,pitch=(nose.y-e.y)/w,dp=pitch-usual("pitch",pitch);
+    const hd=[yaw<-.3,yaw>.3,dp<-.14,dp>.14,roll<-.3,roll>.3,swings("nod",nose.y,w*.08,now),swings("no",nose.x,w*.1,now),w>W*.2,w<W*.07,e.x<W*.25,e.x>W*.75];
+    HEAD.forEach((nm,k)=>act(nm,hd[k],nose.x,nose.y,now));
+    const v=Object.fromEntries(fr.faceBlendshapes[0].categories.map(c=>[c.categoryName,c.score]));
+    const bl=v.eyeBlinkLeft,br=v.eyeBlinkRight,av=k=>(v[k+"Left"]+v[k+"Right"])/2;
+    const fc=[bl>.5&&br>.5,bl-br>.35,br-bl>.35,v.jawOpen>.45,av("mouthSmile")>.55,v.mouthPucker>.8,v.browInnerUp>.6,av("browDown")>.45,av("mouthFrown")>.3,v.cheekPuff>.3,av("noseSneer")>.35,
+      v.mouthLeft>.35,v.mouthRight>.35,v.jawLeft>.3,v.jawRight>.3,av("eyeWide")>.3,v.eyeLookOutLeft>.6,v.eyeLookOutRight>.6,av("eyeLookUp")>.5,av("eyeLookDown")>.6&&bl<.4];
+    FACE.forEach((nm,k)=>act(nm,fc[k],nose.x,nose.y,now));
   }
-  if ((s.mouthSmileLeft+s.mouthSmileRight)/2 > .55)
-    for (let k=0;k<3;k++) spawn(rand(0,W),-10,rand(-2,2),rand(1,4),rand(8,14),`hsl(${rand(0,360)} 95% 65%)`,"square",.08);
-  if (s.browInnerUp > .5){
-    const top = p[10], t = performance.now()/400;
-    for (let k=0;k<7;k++){
-      const a = t+k*Math.PI*2/7;
-      star(top.x+Math.cos(a)*w*.8, top.y-w*.3+Math.sin(a)*w*.22, w*.11);
+  const q=pr.landmarks[0];
+  if(q){
+    const p=q.map(P),see=(...i)=>i.every(k=>p[k].v>.6),ls=p[11],rs=p[12],lw=p[15],rw=p[16],le=p[13],re=p[14],s=dist(ls,rs),m=mid(ls,rs),nose=p[0];
+    const d=(i,j)=>dist(p[i],p[j])/s,arms=see(11,12,15,16),lup=see(11,15)&&lw.y<nose.y,rup=see(12,16)&&rw.y<nose.y;
+    const lvl=(i,j)=>Math.abs(p[i].y-p[j].y)<s*.35,flexL=see(11,13,15)&&lvl(11,13)&&lw.y<le.y-s*.4,flexR=see(12,14,16)&&lvl(12,14)&&rw.y<re.y-s*.4;
+    const hip=see(23,24),h=mid(p[23],p[24]),dy=m.y-usual("sh",m.y),lean=hip?(m.x-h.x)/s:0,T=arms&&lvl(11,15)&&lvl(12,16)&&d(15,16)>2.6;
+    const is=[lup&&!rup,rup&&!lup,lup&&rup&&d(15,16)<2,T,arms&&lw.x>rw.x&&lw.y>m.y,hip&&arms&&d(15,23)<.5&&d(16,24)<.5,arms&&d(15,0)<.8&&d(16,0)<.8,
+      flexL&&!flexR,flexR&&!flexL,flexL&&flexR,arms&&rup&&d(15,0)<.7&&d(16,12)>1.3,arms&&lup&&d(16,0)<.7&&d(15,11)>1.3,
+      dy>s*.45,dy<-s*.3,lean<-.3,lean>.3,see(23,25)&&p[25].y<p[23].y+s*.6,see(24,26)&&p[26].y<p[24].y+s*.6,see(23,27)&&Math.abs(p[27].x-p[23].x)>s*1.2,see(24,28)&&Math.abs(p[28].x-p[24].x)>s*1.2,
+      see(11,12,7,8)&&m.y-mid(p[7],p[8]).y<s*.3,arms&&(d(15,11)<.6||d(16,12)<.6)&&!(lw.x>rw.x),arms&&d(15,16)<.5&&lw.y>m.y+s*.7,lup&&rup&&d(15,16)>=2];
+    BODY.forEach((nm,k)=>act(nm,!!is[k],m.x,m.y,now));
+  }
+}
+let smooth=[],pen=[],held=[];
+function handEffects(list,now,dt){
+  const palms=[],k=1-Math.pow(.4,dt);
+  for(let i=list.length;i<2;i++){smooth[i]=pen[i]=held[i]=null}
+  list.forEach((lm,i)=>{
+    let p=smooth[i];
+    if(!p||Math.hypot((1-lm[0].x)*W-p[0].x,lm[0].y*H-p[0].y)>W*.2){p=smooth[i]=lm.map(q=>({x:(1-q.x)*W,y:q.y*H}));pen[i]=null}
+    else p.forEach((q,j)=>{q.x+=((1-lm[j].x)*W-q.x)*k;q.y+=(lm[j].y*H-q.y)*k});
+    const size=dist(p[0],p[9]),up=[8,12,16,20].map(t=>dist(p[t],p[0])>dist(p[t-2],p[0])*1.15),n=up.filter(Boolean).length;
+    const pinch=dist(p[4],p[8])<size*.3&&dist(p[8],p[0])>size*1.2;
+    const thumb=!n&&!pinch&&p[4].y<p[5].y-size*.6;
+    const pose=pinch?"pinch":thumb?"thumb":!n?"fist":n===4?"open":up[0]&&up[3]&&n===2?"rock":up[0]&&up[1]&&n===2?"peace":n===3&&!up[3]?"three":up[0]&&n===1?"point":"";
+    const c=mid(p[0],p[9]),fresh=pose!==held[i];held[i]=pose;
+    if(on.trail)for(const t of [4,8,12,16,20])spawn(p[t].x,p[t].y,0,0,9,"#b06bff","glow",0,.07);
+    if(pose!=="pinch")pen[i]=null;
+    if(pose==="pinch"&&on.draw){
+      const m=mid(p[4],p[8]);
+      if(!pen[i]){strokes.push(pen[i]=[]);if(strokes.length>30)strokes.shift()}
+      const last=pen[i].at(-1);if(!last||dist(last,m)>4)pen[i].push(m);
+      if(pen[i].length>300)pen[i].shift();
+      glow(m.x,m.y,22,"#35dfff");
     }
-  }
-  if (on("visor")){
-    g.save();
-    g.translate((eyes[0].x+eyes[1].x)/2,(eyes[0].y+eyes[1].y)/2); g.rotate(angle);
-    g.shadowColor="#27f5e0"; g.shadowBlur=25; g.strokeStyle="#27f5e0"; g.lineWidth=4;
-    g.fillStyle="rgba(39,245,224,.3)";
-    g.beginPath(); g.roundRect(-w*.75,-w*.2,w*1.5,w*.4,w*.12); g.fill(); g.stroke();
-    g.fillStyle="#fff"; g.fillRect(Math.sin(performance.now()/300)*w*.65,-w*.15,5,w*.3);
-    g.restore();
-  }
-}
-function star(x,y,r){
-  g.fillStyle="#ffe45c"; g.beginPath();
-  for (let i=0;i<10;i++){
-    const a=i*Math.PI/5-Math.PI/2, q=i%2?r*.45:r;
-    g.lineTo(x+Math.cos(a)*q,y+Math.sin(a)*q);
-  }
-  g.fill();
+    if(pose==="open"){
+      palms.push(c);
+      if(on.fire){glow(c.x,c.y,size*(1+Math.sin(now/90)*.08),"#ff7a18");spawn(c.x+rand(-25,25),c.y,rand(-1,1),rand(-6,-2),rand(10,22),"#ff9d1f")}
+    }
+    if(pose==="point"&&on.bolt){
+      const dx=p[8].x-p[5].x,dy=p[8].y-p[5].y,l=Math.hypot(dx,dy)||1;
+      bolt(p[8],{x:p[8].x+dx/l*W*.5,y:p[8].y+dy/l*W*.5},"#6f7dff");glow(p[8].x,p[8].y,40,"#6f7dff");
+    }
+    if(pose==="peace"&&on.hearts&&Math.random()<.2*dt)spawn(p[12].x,p[12].y,rand(-2,2),rand(-4,-2),rand(10,20),"#ff4fa0","heart",0,.015);
+    if(pose==="fist"&&fresh&&on.wave)rings.push({x:c.x,y:c.y,r:20,life:1});
+    if(pose==="thumb"&&on.boom&&(fresh||Math.random()<.04*dt))burst(rand(W*.15,W*.85),rand(H*.1,H*.5),["#ff4fa0","#ffd23a","#35dfff","#7dff6a"][Math.random()*4|0]);
+    if(pose==="rock"&&on.portal){
+      glow(c.x,c.y,size*1.5,"#8a2cff",.7);
+      for(let r=0;r<3;r++){g.strokeStyle=r%2?"#35dfff":"#d58bff";g.lineWidth=5;g.beginPath();const a=now/250*(r%2?-1:1)+r;g.arc(c.x,c.y,size*(.6+r*.3),a,a+4.5);g.stroke()}
+    }
+    if(pose==="three"&&on.ice)spawn(p[12].x+rand(-60,60),p[12].y,rand(-2,2),rand(-2,2),rand(7,16),"#bdefff","flake",.06,.012);
+    moves(p,i,pose,c,size,now);
+  });
+  twoHands(list);
+  if(palms.length===2&&on.beam){bolt(...palms,"#c46bff");bolt(...palms,"#35dfff");for(const c of palms)glow(c.x,c.y,70,"#c46bff")}
 }
 
-function loop(){
+let winkAt=0;
+function faceEffects(lm,s,now,dt){
+  const p=i=>({x:(1-lm[i].x)*W,y:lm[i].y*H});
+  const [a,b]=[p(33),p(263)].sort((m,n)=>m.x-n.x),w=dist(a,b),ang=Math.atan2(b.y-a.y,b.x-a.x),e=mid(a,b),top=p(10),mouth=mid(p(13),p(14));
+  if(on.breath&&s.jawOpen>.4)for(let i=0;i<3;i++)spawn(mouth.x,mouth.y,rand(-4,4),rand(4,11),rand(12,28),Math.random()<.5?"#ff4d12":"#ffb21f","glow",0,.035);
+  if(on.confetti&&(s.mouthSmileLeft+s.mouthSmileRight)/2>.55)spawn(rand(0,W),-10,rand(-1,1),rand(2,4),rand(5,9),["#ff4fa0","#ffd23a","#35dfff","#7dff6a"][Math.random()*4|0],"rect",.04,.008);
+  if(on.kiss&&s.mouthPucker>.7&&Math.random()<.25*dt)spawn(mouth.x,mouth.y,rand(-2,2),rand(-3,-1),rand(8,22),"#cdf4ff","bubble",-.02,.012);
+  if(on.wink&&Math.abs(s.eyeBlinkLeft-s.eyeBlinkRight)>.4&&now>winkAt){winkAt=now+700;const eye=p(s.eyeBlinkLeft>s.eyeBlinkRight?263:33);burst(eye.x,eye.y,"#ffd23a",18)}
+  if(on.crown&&s.browInnerUp>.5)for(let i=0;i<7;i++){const t=now/400+i*.9;shape("star",top.x+Math.cos(t)*w*.8,top.y-w*.35+Math.sin(t)*w*.2,w*.11,"#ffe45c",t)}
+  if(on.laser)for(const eye of [p(468),p(473)]){const end={x:eye.x+(mouth.x-e.x)*9,y:eye.y+(mouth.y-e.y)*9};path([eye,end],"#ff2448",7);glow(eye.x,eye.y,w*.25,"#ff2448")}
+  g.save();g.translate(e.x,e.y);g.rotate(ang);
+  const up=-dist(top,e),poly=(pts,c)=>{g.fillStyle=c;g.beginPath();pts.forEach(q=>g.lineTo(q[0]*w,up+q[1]*w));g.fill()};
+  for(const d of [-1,1]){
+    if(on.ears){poly([[d*.8,.25],[d*.7,-.55],[d*.2,0]],"#3a2a52");poly([[d*.69,.1],[d*.66,-.36],[d*.35,.01]],"#ff8fc4")}
+    if(on.horns){g.fillStyle="#e11d3f";g.beginPath();g.moveTo(d*w*.3,up+w*.1);g.quadraticCurveTo(d*w*.8,up,d*w*.65,up-w*.55);g.quadraticCurveTo(d*w*.55,up-w*.15,d*w*.2,up-w*.05);g.fill()}
+  }
+  if(on.halo){g.strokeStyle="#ffe45c";for(const [lw,al] of [[w*.14,.3],[w*.05,1]]){g.globalAlpha=al;g.lineWidth=lw;g.beginPath();g.ellipse(0,up-w*.45,w*.6,w*.15,0,0,7);g.stroke()}g.globalAlpha=1}
+  if(on.visor){g.fillStyle="rgba(39,245,224,.35)";g.strokeStyle="#27f5e0";g.lineWidth=3;g.beginPath();g.rect(-w*.75,-w*.2,w*1.5,w*.4);g.fill();g.stroke();g.fillStyle="#fff";g.fillRect(Math.sin(now/300)*w*.68,-w*.17,4,w*.34)}
+  g.restore();
+}
+
+let lastTime=-1,hr={landmarks:[]},fr={faceLandmarks:[]},turn=0,pr={landmarks:[]},prev=0,frames=0,since=0;
+const any=name=>Object.keys(GROUPS[name]).some(k=>on[k]);
+function loop(now){
   requestAnimationFrame(loop);
-  if (video.currentTime !== last){
-    last = video.currentTime;
-    const now = performance.now();
-    handRes = hands.detectForVideo(video, now);
-    faceRes = face.detectForVideo(video, now);
+  const dt=Math.min((now-prev)/16.7||1,3);prev=now;
+  const live=k=>Object.keys(ACTIONS).some(x=>x.includes(k)&&any(x));
+  const needH=live("hand")||any("Hand effects")||on.dots||on.gun||on.push||on.charge||picked("orbit").length>0,needF=live("Face")||live("Head")||any("Face effects")||on.dots||on.aura||picked("hat").length>0;
+  if(!needH)hr={landmarks:[]}; if(!needF)fr={faceLandmarks:[]};
+  if(video.currentTime!==lastTime){ // one model per camera frame, so the two never stack up
+    lastTime=video.currentTime;
+    const jobs=[];
+    if(needH)jobs.push(()=>hr=hands.detectForVideo(video,now));
+    if(needF)jobs.push(()=>fr=faceModel.detectForVideo(video,now));
+    if(poseModel&&live("Body"))jobs.push(()=>pr=poseModel.detectForVideo(video,now));else pr={landmarks:[]};
+    if(jobs.length)jobs[turn++%jobs.length]();
   }
-  g.save(); g.translate(W,0); g.scale(-1,1); g.drawImage(video,0,0,W,H); g.restore();
-
-  g.lineCap = g.lineJoin = "round";
-  if (faceRes.faceLandmarks[0]) faceEffects(faceRes.faceLandmarks[0], faceRes.faceBlendshapes[0].categories);
-  handEffects(handRes.landmarks);
-
-  g.strokeStyle="#7ff6ff"; g.shadowColor="#00d5ff"; g.shadowBlur=18; g.lineWidth=8;
-  for (const s of strokes){ g.beginPath(); s.forEach(p=>g.lineTo(p.x,p.y)); g.stroke(); }
-  g.shadowBlur=0;
-
-  rings = rings.filter(r => (r.life -= .03) > 0);
-  for (const r of rings){
-    r.r += 18; g.globalAlpha=r.life; g.lineWidth=14*r.life; g.strokeStyle="#fff";
-    g.beginPath(); g.arc(r.x,r.y,r.r,0,7); g.stroke();
+  g.setTransform(-1,0,0,1,W,0);g.drawImage(video,0,0,W,H);g.setTransform(1,0,0,1,0,0);
+  g.lineCap=g.lineJoin="round";
+  if(fr.faceLandmarks[0])faceEffects(fr.faceLandmarks[0],Object.fromEntries(fr.faceBlendshapes[0].categories.map(c=>[c.categoryName,c.score])),now,dt);
+  handEffects(hr.landmarks,now,dt);
+  if(on.draw)for(const s of strokes)path(s,"#35dfff",7);
+  if(on.snow&&Math.random()<.3*dt)spawn(rand(0,W),-10,rand(-.5,.5),rand(1,3),rand(3,8),"#fff","flake",0,.004);
+  rings=rings.filter(r=>(r.life-=.035*dt)>0);
+  for(const r of rings){r.r+=20*dt*r.life;g.globalAlpha=r.life;g.strokeStyle="#bdefff";g.lineWidth=18*r.life;g.beginPath();g.arc(r.x,r.y,r.r,0,7);g.stroke()}
+  g.globalAlpha=1;
+  let kept=0;
+  for(const q of parts){
+    q.life-=q.decay*dt;if(q.life<=0||q.y>H+30)continue;
+    q.vy+=q.grav*dt;q.x+=q.vx*dt;q.y+=q.vy*dt;q.spin+=.05*dt;parts[kept++]=q;
+    const fade=Math.min(1,q.life*2);
+    if(q.type==="glow")glow(q.x,q.y,q.size*(.4+q.life),q.color,fade);
+    else if(q.type==="emoji"){g.globalAlpha=fade;emoji(q.color,q.x,q.y,q.size,Math.sin(q.spin)*.4);g.globalAlpha=1}
+    else{g.globalAlpha=fade;shape(q.type,q.x,q.y,q.size,q.color,q.type==="heart"?0:q.spin);g.globalAlpha=1}
   }
-  parts = parts.filter(p => (p.life -= .022) > 0 && p.y < H+20);
-  for (const p of parts){
-    p.vy += p.gy; p.x += p.vx; p.y += p.vy;
-    g.globalAlpha = p.life; g.fillStyle = p.color;
-    if (p.shape === "heart"){ g.font = p.size*2+"px serif"; g.fillText("♥",p.x,p.y); }
-    else if (p.shape === "square") g.fillRect(p.x,p.y,p.size,p.size*.6);
-    else { g.beginPath(); g.arc(p.x,p.y,p.size*p.life,0,7); g.fill(); }
-  }
-  g.globalAlpha = 1;
-
-  if (on("dots")){
-    g.fillStyle="#b7ff5a";
-    for (const set of [...handRes.landmarks, ...faceRes.faceLandmarks])
-      for (const q of set.map(pt)) g.fillRect(q.x-2,q.y-2,4,4);
-  }
+  parts.length=kept;
+  extras(fr.faceLandmarks[0],now,dt);
+  actions(hr,fr,pr,now);drawPops(dt);
+  if(on.dots){g.fillStyle="#b7ff5a";for(const set of [...hr.landmarks,...fr.faceLandmarks])for(const q of set)g.fillRect((1-q.x)*W-1,q.y*H-1,3,3)}
+  frames++;if(now-since>1000){$("fps").textContent=frames+" fps";frames=0;since=now}
 }
 </script>
 </body>
