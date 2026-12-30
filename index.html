@@ -42,6 +42,7 @@ h1{font-weight:900;letter-spacing:-.02em;background:linear-gradient(90deg,#ff4fa
 .stage{border:2px solid #8a5cff;box-shadow:0 0 32px #8a5cff55}
 aside{box-shadow:0 10px 30px #0003}
 button.main,#tabs button[aria-pressed=true]{background:linear-gradient(90deg,#ff4fa0,#b77bff)}
+#fx{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:5}
 </style>
 </head>
 <body>
@@ -49,7 +50,7 @@ button.main,#tabs button[aria-pressed=true]{background:linear-gradient(90deg,#ff
 <h1>Spellcam</h1>
 <div class="app">
 <div class="left">
-<div class="stage">
+<div class="stage" id="stage">
   <canvas id="c" width="960" height="540"></canvas>
   <div class="over" id="over">
     <p id="msg">Your camera video stays on this device.</p>
@@ -58,6 +59,7 @@ button.main,#tabs button[aria-pressed=true]{background:linear-gradient(90deg,#ff
 </div>
 <div class="row">
   <button id="fireBtn" class="main">Shoot (space)</button>
+  <button id="only">Only trails (black screen)</button>
   <button id="clear">Clear drawing</button><button id="snap">Save photo</button>
   <span id="fps" style="align-self:center"></span>
 </div>
@@ -71,6 +73,7 @@ button.main,#tabs button[aria-pressed=true]{background:linear-gradient(90deg,#ff
 </aside>
 </div>
 </main>
+<canvas id="fx"></canvas>
 <script type="module">
 const V="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const M="https://storage.googleapis.com/mediapipe-models/";
@@ -139,6 +142,8 @@ $("none").onclick=()=>visible(false);
 $("off").onclick=()=>Object.keys(on).forEach(k=>set(k,false));
 openTab(tab);
 let strokes=[],parts=[],rings=[];
+const fx=$("fx"),f=fx.getContext("2d"),fit=()=>{fx.width=innerWidth;fx.height=innerHeight};fit();addEventListener("resize",fit);
+$("only").onclick=()=>Object.keys(on).forEach(k=>set(k,k==="trail"));
 $("clear").onclick=()=>strokes=[];
 $("snap").onclick=()=>{const a=document.createElement("a");a.download="spellcam.png";a.href=canvas.toDataURL();a.click()};
 
@@ -181,7 +186,8 @@ $("start").onclick=async()=>{
 
 // Pre-drawn glow sprites: far cheaper than shadows or new gradients every frame
 const cache={};
-function glow(x,y,r,color,a=1){
+const glow=(x,y,r,color,a=1)=>glowOn(g,x,y,r,color,a);
+function glowOn(g,x,y,r,color,a=1){
   let s=cache[color];
   if(!s){
     s=cache[color]=document.createElement("canvas");s.width=s.height=128;
@@ -225,41 +231,125 @@ function shape(type,x,y,r,color,rot=0){
 const picked=k=>Object.keys(on).filter(id=>id.startsWith(k)&&/\d$/.test(id)&&on[id]).map(id=>GROUPS[PACKS[k][0]][id][0]);
 const pick=a=>a[Math.random()*a.length|0];
 const sprites={};
-function emoji(e,x,y,size,rot=0){
+function emoji(e,x,y,size,rot=0,d=g){
   let c=sprites[e];
   if(!c){c=sprites[e]=document.createElement("canvas");c.width=c.height=160;const t=c.getContext("2d");t.font="128px serif";t.textAlign="center";t.textBaseline="middle";t.fillText(e,80,88)}
-  g.save();g.translate(x,y);g.rotate(rot);g.drawImage(c,-size/2,-size/2,size,size);g.restore();
+  d.save();d.translate(x,y);d.rotate(rot);d.drawImage(c,-size/2,-size/2,size,size);d.restore();
 }
-let shots=[],cracks=[],words=[],shake=0,flash=0,charge=0,hist=[],cool=[];
-// A shot flies out of the screen: it grows as it nears the viewer, then hits the "glass"
-function shoot(x,y,power=1){
-  if(shots.length>25)return;
-  shots.push({x,y,tx:x+rand(-200,200),ty:y+rand(-150,150),t:0,power,e:pick(picked("shot"))});
+let charge=0,hist=[],cool=[],trails=[];
+function line(c,pts,color,w,a=1){
+  c.beginPath();pts.forEach(p=>c.lineTo(p.x,p.y));c.lineCap=c.lineJoin="round";
+  c.strokeStyle=color;c.globalAlpha=a*.35;c.lineWidth=w*3;c.stroke();c.globalAlpha=a;c.lineWidth=w;c.stroke();c.strokeStyle="#fff";c.lineWidth=w*.35;c.stroke();c.globalAlpha=1;
 }
-$("fireBtn").onclick=()=>shoot(W/2,H*.7);
-addEventListener("keydown",e=>{if(e.code==="Space"&&e.target.tagName!=="INPUT"){e.preventDefault();shoot(W/2,H*.7)}});
-function impact(x,y,power){
-  burst(x,y,pick(["#ffd23a","#35dfff","#ff4fa0"]),14*power|0);
-  if(on.shake)shake=10*power; flash=Math.min(.5,.15*power);
-  if(on.impact)words.push({x,y,life:1,w:pick(["BOOM!","WHAM!","KRAK!","ドン!","バン!"])});
-  if(on.crack){
-    const lines=Array.from({length:9},(_,i)=>{let a=i*.7+rand(0,.5),px=x,py=y;const pts=[{x,y}];for(let j=0;j<4;j++){a+=rand(-.4,.4);px+=Math.cos(a)*rand(20,50)*power;py+=Math.sin(a)*rand(20,50)*power;pts.push({x:px,y:py})}return pts});
-    cracks.push({lines,life:1});if(cracks.length>5)cracks.shift();
+// Anime look: flat colour layers, dark outlines, and jagged shapes redrawn 12 times a second
+const noise=n=>{const v=Math.sin(n*127.1)*43758.5453;return v-Math.floor(v)};
+const step=()=>Math.floor(performance.now()/83);
+const SHADES={"#35dfff":["#0b2a6b","#1e9bff","#8ff3ff"],"#ff7a18":["#5a0d0d","#ff5a14","#ffd23a"],"#b05cff":["#22064a","#9b3dff","#f0a6ff"]};
+function blob(c,x,y,r,fill,seed,dir=0,tail=0){
+  c.beginPath();
+  for(let i=0;i<36;i++){
+    const a=i*Math.PI/18,back=Math.max(0,-Math.cos(a-dir))**3;
+    const q=r*(i%2?.82:1+noise(seed+i)*.4)*(1+(i%2?0:back*tail*(1+noise(seed+i*3))));
+    c.lineTo(x+Math.cos(a)*q,y+Math.sin(a)*q);
+  }
+  c.closePath();c.fillStyle=fill;c.fill();
+}
+function cel(c,x,y,r,color,dir,tail){
+  const [ink,main,light]=SHADES[color],n=step()*7;
+  blob(c,x,y,r*1.16,ink,n,dir,tail);blob(c,x,y,r,main,n,dir,tail);blob(c,x,y,r*.7,light,n+40,dir,tail*.6);blob(c,x,y,r*.42,"#fff",n+80,dir,tail*.3);
+}
+function focus(c,x,y,inner,outer,color){ // manga focus lines: thin wedges pointing at the action
+  const n=step();c.fillStyle=color;
+  for(let i=0;i<48;i++){
+    const a=i*.131+noise(n+i)*.1,w=.006+noise(i+n*3)*.012,q=inner*(1+noise(i*5+n));
+    c.beginPath();c.moveTo(x+Math.cos(a)*q,y+Math.sin(a)*q);c.lineTo(x+Math.cos(a-w)*outer,y+Math.sin(a-w)*outer);c.lineTo(x+Math.cos(a+w)*outer,y+Math.sin(a+w)*outer);c.fill();
   }
 }
+function beam(c,a,b,r0,r1,color){
+  const [ink,main,light]=SHADES[color],d=Math.atan2(b.y-a.y,b.x-a.x),nx=-Math.sin(d),ny=Math.cos(d),n=step();
+  for(const [m,fill] of [[1.2,ink],[1,main],[.66,light],[.34,"#fff"]]){
+    c.beginPath();
+    for(const side of [1,-1])for(let i=0;i<=14;i++){
+      const u=side>0?i/14:1-i/14,w=(r0+(r1-r0)*u)*m*(1+noise(n*9+i+side)*.3*(i%2))*side;
+      c.lineTo(a.x+(b.x-a.x)*u+nx*w,a.y+(b.y-a.y)*u+ny*w);
+    }
+    c.fillStyle=fill;c.fill();
+  }
+}
+let impactAt=-1e9,impactPos={x:0,y:0};
+function shout(c,text,x,y,size,color){
+  c.font=`900 italic ${size}px system-ui`;c.textAlign="center";c.lineJoin="round";
+  c.strokeStyle="#000";c.lineWidth=size*.22;c.strokeText(text,x,y);c.strokeStyle="#fff";c.lineWidth=size*.09;c.strokeText(text,x,y);c.fillStyle=color;c.fillText(text,x,y);
+}
+// camera coordinates -> window coordinates, so attacks can leave the frame
+const toPage=p=>{const r=canvas.getBoundingClientRect();return{x:r.left+p.x/W*r.width,y:r.top+p.y/H*r.height}};
+
+let shots=[],cracks=[],words=[],bits=[],shake=0,flash=0;
+const COLORS={gun:"#35dfff",push:"#ff7a18",charge:"#b05cff"};
+function shoot(x,y,power=1){
+  if(shots.length>8)return;
+  const kind=power>=2?"charge":power>1?"push":"gun",from={x,y};
+  const a=toPage(from),big=kind==="charge",m=Math.min(innerWidth,innerHeight);
+  shots.push({kind,a,b:{x:big?innerWidth/2:rand(innerWidth*.15,innerWidth*.85),y:big?innerHeight/2:rand(innerHeight*.25,innerHeight*.8)},
+    e:pick(picked("shot")),t:0,size:m*(big?.55:kind==="push"?.3:.15),speed:big?.018:kind==="push"?.028:.045,broke:false});
+}
+function impact(x,y,s,color){
+  impactAt=performance.now();impactPos={x,y};
+  if(on.shake)shake=Math.min(30,s*.1);flash=0;
+  for(let i=0;i<30;i++){const a=rand(0,6.28),v=rand(5,22);bits.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:1,color})}
+  if(on.impact)words.push({x,y,s:Math.max(48,s*.35),life:1,w:["BOOM!","WHAM!","KRAK!","ドン!"][Math.random()*4|0]});
+  if(on.crack){cracks.push({life:1,lines:Array.from({length:11},(_,i)=>{let a=i*.57+rand(0,.4),px=x,py=y;const p=[{x,y}];for(let j=0;j<5;j++){a+=rand(-.4,.4);px+=Math.cos(a)*s*rand(.12,.3);py+=Math.sin(a)*s*rand(.12,.3);p.push({x:px,y:py})}return p})});if(cracks.length>4)cracks.shift()}
+}
+function drawFx(dt,now){
+  f.clearRect(0,0,fx.width,fx.height);
+  const box=$("stage").getBoundingClientRect();
+  shots=shots.filter(q=>{
+    q.t+=q.speed*dt;const t=Math.min(1,q.t),k=t*t,color=COLORS[q.kind];
+    const at=u=>({x:q.a.x+(q.b.x-q.a.x)*u,y:q.a.y+(q.b.y-q.a.y)*u});
+    const p=at(k),r=14+k*q.size;
+    const dir=Math.atan2(q.b.y-q.a.y,q.b.x-q.a.x);
+    if(q.kind==="charge")beam(f,q.a,p,r*.18,r*.8,color);
+    else for(let j=3;j>0;j--){const o=at(Math.max(0,t-j*.09)**2);cel(f,o.x,o.y,r*(.5-j*.1),color,dir,.6)}
+    cel(f,p.x,p.y,r,color,dir,q.kind==="charge"?.3:1.3);
+    if(q.e)emoji(q.e,p.x,p.y,r,q.t*8,f);
+    for(let j=0;j<5;j++){const n=step()+j*13,a0=noise(n)*6.28;line(f,[0,1,2,3].map(i=>({x:p.x+Math.cos(a0+i*.3)*r*(1+i*.2+noise(n+i)*.3),y:p.y+Math.sin(a0+i*.3)*r*(1+i*.2+noise(n+i+7)*.3)})),color,2+r*.015)}
+    // the moment it crosses the camera frame, the frame shatters outward
+    if(!q.broke&&(p.x-r<box.left||p.x+r>box.right||p.y-r<box.top||p.y+r>box.bottom)){
+      q.broke=true;
+      for(let i=0;i<28;i++){const a=i*.224,x=p.x+Math.cos(a)*r,y=p.y+Math.sin(a)*r;bits.push({x:Math.max(box.left,Math.min(box.right,x)),y:Math.max(box.top,Math.min(box.bottom,y)),vx:Math.cos(a)*rand(3,12),vy:Math.sin(a)*rand(3,12),life:1,color:"#b79cff"})}
+    }
+    if(q.t>=1)impact(p.x,p.y,q.size,color);
+    return q.t<1;
+  });
+  bits=bits.slice(-250).filter(b=>{b.life-=.025*dt;if(b.life<=0)return false;b.vy+=.3*dt;b.x+=b.vx*dt;b.y+=b.vy*dt;f.globalAlpha=b.life;f.fillStyle=b.color;f.beginPath();const s=14*b.life;f.moveTo(b.x,b.y-s);f.lineTo(b.x+s*.7,b.y+s*.5);f.lineTo(b.x-s*.6,b.y+s*.2);f.fill();f.globalAlpha=1;return true});
+  cracks=cracks.filter(c=>(c.life-=.01*dt)>0);
+  for(const c of cracks)for(const l of c.lines)line(f,l,"#bfe8ff",2,c.life);
+  words=words.filter(w=>{w.life-=.025*dt;if(w.life<=0)return false;f.globalAlpha=Math.min(1,w.life*2);shout(f,w.w,w.x+(w.life>.7?rand(-8,8):0),w.y,w.s*(1+Math.max(0,w.life-.8)*3),"#ffd23a");f.globalAlpha=1;return true});
+  // impact frames: a few hard black and white frames, like the hit in a fight scene
+  const since=now-impactAt,reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if(on.impact&&since<170&&!reduce){const white=since<85;f.fillStyle=white?"#fffc":"#000c";f.fillRect(0,0,fx.width,fx.height);focus(f,impactPos.x,impactPos.y,90,fx.width+fx.height,white?"#000":"#fff")}
+  else if(on.lines&&shots.length)focus(f,fx.width/2,fx.height/2,Math.min(fx.width,fx.height)*.42,fx.width+fx.height,"#0009");
+  if(flash>.02){f.fillStyle=`rgba(255,255,255,${flash})`;f.fillRect(0,0,fx.width,fx.height);flash*=.8}else flash=0;
+  shake*=.85;$("stage").style.transform=shake>.5?`translate(${rand(-shake,shake)}px,${rand(-shake,shake)}px)`:"";
+}
+
+$("fireBtn").onclick=()=>shoot(W/2,H*.7,1.6);
+addEventListener("keydown",e=>{if(e.code==="Space"&&e.target.tagName!=="INPUT"){e.preventDefault();shoot(W/2,H*.7,1.6)}});
 function moves(p,i,pose,c,size,now){
   const ready=now>(cool[i]||0);
-  if(on.gun&&pose==="point"&&dist(p[4],p[5])>size*.7&&ready){shoot(p[8].x,p[8].y);cool[i]=now+350}
+  if(on.gun&&pose==="point"&&dist(p[4],p[5])>size*.7&&ready){shoot(p[8].x,p[8].y);cel(g,p[8].x,p[8].y,45,"#35dfff",0,0);cool[i]=now+350}
   const h=hist[i]??=[];h.push({t:now,size});while(h[0].t<now-250)h.shift();
   if(on.push&&pose==="open"&&ready&&size>h[0].size*1.22){shoot(c.x,c.y,1.6);cool[i]=now+600}
+  if(on.aura){const n=step()+i*50;for(const [m,col] of [[1.25,"#ff7a18aa"],[1,"#ffd23acc"]]){g.beginPath();for(let j=0;j<=24;j++){const an=j*Math.PI/12,sp=j%2?1:1.25+noise(n+j)*.5,lift=Math.sin(an)<0?1.6:1;g.lineTo(c.x+Math.cos(an)*size*m*sp,c.y+Math.sin(an)*size*m*sp*lift)}g.strokeStyle=col;g.lineWidth=size*.12;g.stroke()}}
   const o=picked("orbit").slice(0,8);
   if(pose==="open")o.forEach((e,k)=>{const a=now/600+k*6.28/o.length;emoji(e,c.x+Math.cos(a)*size*1.4,c.y+Math.sin(a)*size*.6,size*.5)});
 }
 function twoHands(list){
   if(!on.charge||list.length<2){charge=0;return}
   const [a,b]=smooth,m=mid(a[9],b[9]),d=dist(a[9],b[9])/dist(a[0],a[9]);
-  if(d<2.2){charge=Math.min(1,charge+.02);glow(m.x,m.y,30+charge*130,"#35dfff");for(let k=0;k<2;k++){const t=rand(0,6.28);spawn(m.x+Math.cos(t)*150,m.y+Math.sin(t)*150,-Math.cos(t)*6,-Math.sin(t)*6,8,"#8fe9ff","glow",0,.05)}}
-  else if(d>3.5){if(charge>.5){for(let k=0;k<6;k++)shoot(m.x+rand(-60,60),m.y+rand(-60,60),2);impact(m.x,m.y,3)}charge=0}
+  if(d<2.2){charge=Math.min(1,charge+.02);if(on.lines)focus(g,m.x,m.y,100+charge*80,W*1.3,"#000a");cel(g,m.x,m.y,20+charge*90,"#b05cff",-1.57,.3);
+    if(on.impact)for(let j=0;j<3;j++)shout(g,"ゴ",W*(j%2?.87:.13)+noise(step()+j)*8,H*(.25+j*.25),40+charge*30,"#b05cff")}
+  else if(d>3.5){if(charge>.5)shoot(m.x,m.y,2);charge=0}
 }
 function extras(face,now,dt){
   const rain=picked("rain");
@@ -267,21 +357,7 @@ function extras(face,now,dt){
   if(face){
     const P=i=>({x:(1-face[i].x)*W,y:face[i].y*H}),top=P(10),w=dist(P(33),P(263)),chin=P(152);
     picked("hat").slice(0,3).forEach((e,k)=>emoji(e,top.x,top.y-w*(.4+k*.9),w*1.2));
-    if(on.aura)for(let k=0;k<3;k++)spawn(top.x+rand(-2,2)*w,chin.y+rand(0,w),rand(-1,1),rand(-12,-6),rand(14,30),Math.random()<.6?"#ffd23a":"#ff8a1f","glow",0,.03);
   }
-  if(on.lines){g.strokeStyle="#fff";g.lineWidth=2;g.beginPath();for(let k=0;k<50;k++){const a=rand(0,6.28),r=rand(.36,.5)*W;g.moveTo(W/2+Math.cos(a)*r,H/2+Math.sin(a)*r);g.lineTo(W/2+Math.cos(a)*W,H/2+Math.sin(a)*W)}g.stroke()}
-  for(const c of cracks){c.life-=.008*dt;g.globalAlpha=Math.max(0,c.life);g.strokeStyle="#fff";g.lineWidth=2;for(const l of c.lines){g.beginPath();l.forEach(q=>g.lineTo(q.x,q.y));g.stroke()}}
-  cracks=cracks.filter(c=>c.life>0);g.globalAlpha=1;
-  shots=shots.filter(q=>{
-    q.t+=.035*dt;const k=q.t*q.t,x=q.x+(q.tx-q.x)*k,y=q.y+(q.ty-q.y)*k,r=(30+k*260)*q.power;
-    for(let j=4;j>0;j--){const m=Math.max(0,q.t-j*.04)**2;glow(q.x+(q.tx-q.x)*m,q.y+(q.ty-q.y)*m,(30+m*260)*q.power*.5,"#35dfff",.5/j)}
-    glow(x,y,r*.8,"#6f7dff",.7);ring(x,y,r*.6,"#fff",3,.6);if(q.e)emoji(q.e,x,y,r,q.t*8);
-    if(q.t>=1)impact(x,y,q.power);
-    return q.t<1;
-  });
-  words=words.filter(q=>{q.life-=.03*dt;if(q.life<=0)return false;g.globalAlpha=Math.min(1,q.life*2);g.font="900 "+(90-q.life*30)+"px system-ui";g.textAlign="center";g.lineWidth=10;g.strokeStyle="#1d1640";g.strokeText(q.w,q.x,q.y);g.fillStyle="#ffe45c";g.fillText(q.w,q.x,q.y);g.globalAlpha=1;return true});
-  if(flash>.01){g.fillStyle=`rgba(255,255,255,${flash})`;g.fillRect(0,0,W,H);flash*=.8}
-  shake*=.85;canvas.style.transform=shake>.5?`translate(${rand(-shake,shake)}px,${rand(-shake,shake)}px)`:"";
 }
 let pops=[],trackH={},base={};
 // Each action has its own icon and motion style, and fires once when you start doing it
@@ -415,7 +491,8 @@ function handEffects(list,now,dt){
     const thumb=!n&&!pinch&&p[4].y<p[5].y-size*.6;
     const pose=pinch?"pinch":thumb?"thumb":!n?"fist":n===4?"open":up[0]&&up[3]&&n===2?"rock":up[0]&&up[1]&&n===2?"peace":n===3&&!up[3]?"three":up[0]&&n===1?"point":"";
     const c=mid(p[0],p[9]),fresh=pose!==held[i];held[i]=pose;
-    if(on.trail)for(const t of [4,8,12,16,20])spawn(p[t].x,p[t].y,0,0,9,"#b06bff","glow",0,.07);
+    const tips=[dist(p[4],p[17])>dist(p[3],p[17])*1.1,...up];
+    if(on.trail)[4,8,12,16,20].forEach((t,j)=>{if(tips[j])(trails[i*5+j]??=[]).push({x:p[t].x,y:p[t].y,t:now});else trails[i*5+j]=[]});
     if(pose!=="pinch")pen[i]=null;
     if(pose==="pinch"&&on.draw){
       const m=mid(p[4],p[8]);
@@ -493,7 +570,9 @@ function loop(now){
     if(poseModel&&live("Body"))jobs.push(()=>pr=poseModel.detectForVideo(video,now));else pr={landmarks:[]};
     if(jobs.length)jobs[turn++%jobs.length]();
   }
-  g.setTransform(-1,0,0,1,W,0);g.drawImage(video,0,0,W,H);g.setTransform(1,0,0,1,0,0);
+  const dark=on.trail&&Object.keys(on).every(k=>k==="trail"||!on[k]);
+  if(dark){g.fillStyle="#000";g.fillRect(0,0,W,H);shots=[];bits=[];cracks=[];words=[];parts=[];pops=[];rings=[];impactAt=-1e9}
+  else{g.setTransform(-1,0,0,1,W,0);g.drawImage(video,0,0,W,H);g.setTransform(1,0,0,1,0,0)}
   g.lineCap=g.lineJoin="round";
   if(on.cine){ // darker edges so the effects stand out; drawn once, then reused
     if(!shade){shade=document.createElement("canvas");shade.width=W;shade.height=H;const c=shade.getContext("2d"),k=c.createRadialGradient(W/2,H/2,H*.3,W/2,H/2,W*.65);k.addColorStop(0,"#10083018");k.addColorStop(1,"#100830b0");c.fillStyle=k;c.fillRect(0,0,W,H)}
@@ -501,6 +580,10 @@ function loop(now){
   }
   if(fr.faceLandmarks[0])faceEffects(fr.faceLandmarks[0],Object.fromEntries(fr.faceBlendshapes[0].categories.map(c=>[c.categoryName,c.score])),now,dt);
   handEffects(hr.landmarks,now,dt);
+  trails.forEach((tr,j)=>{
+    while(tr.length&&(tr[0].t<now-(dark?800:350)||!on.trail))tr.shift();
+    if(tr.length){const col=["#ff4fa0","#35dfff","#ffd23a","#4dff91","#b05cff"][j%5],e=tr.at(-1);line(g,tr,col,6,.9);glow(e.x,e.y,18,col)}
+  });
   if(on.draw)strokes.forEach((s,i)=>{path(s,HUES[(i+1)%8],7);const q=s.at(-1);if(q)twinkle(q.x,q.y,14+Math.sin(now/90)*5,1)});
   if(on.snow&&Math.random()<.3*dt)spawn(rand(0,W),-10,rand(-.5,.5),rand(1,3),rand(3,8),"#fff","flake",0,.004);
   rings=rings.filter(r=>(r.life-=.035*dt)>0);
@@ -519,6 +602,7 @@ function loop(now){
   extras(fr.faceLandmarks[0],now,dt);
   actions(hr,fr,pr,now);drawPops(dt);
   if(on.dots){g.fillStyle="#b7ff5a";for(const set of [...hr.landmarks,...fr.faceLandmarks])for(const q of set)g.fillRect((1-q.x)*W-1,q.y*H-1,3,3)}
+  drawFx(dt,now);
   frames++;if(now-since>1000){$("fps").textContent=frames+" fps";frames=0;since=now}
 }
 </script>
